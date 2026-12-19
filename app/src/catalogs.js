@@ -7,7 +7,8 @@ import { optimizeEpub } from './epub/optimize.js'
 import { repairEpub } from './epub/repair.js'
 import { bookSyncReaderId, forgetSentBookEverywhere, rememberSentBook } from './bookSync.js'
 
-// OPDS catalogs the user added. Stored per device.
+// Catalogs the user added: OPDS feeds, and websites (`web: true`, like a library's
+// lending app) that open in a web view. Stored per device.
 // ponytail: credentials sit in localStorage like the sync login; move both to the OS keychain together.
 const KEY = 'crosspoint-catalogs'
 const STARTERS = [
@@ -44,6 +45,14 @@ export function saveCatalogs(list) {
 // (and the reader, at the server's /opds) has the same one; the copy above is what shows
 // until it loads, and offline. Turned off, the copy above is all there is.
 // ponytail: last save wins and a change made offline is replaced on the next load; merge per catalog if people edit on two devices at once.
+// Websites stay on this device: the account's list is the reader's OPDS feed.
+const opds = (list) => list.filter((c) => !c.web)
+// The account's list with this device's websites back in their places.
+function withWebsites(list, local) {
+  const next = [...list]
+  local.forEach((c, i) => c.web && next.splice(Math.min(i, next.length), 0, c))
+  return next
+}
 const fromAccount = (s) => ({ id: String(s.id), name: s.name, url: s.url, auth: s.auth ?? { kind: 'none' } })
 let saves = 0
 let onAccount = false
@@ -61,12 +70,13 @@ export async function pullCatalogs(session) {
     let first = false
     try { first = !localStorage.getItem(seen) } catch { /* treated as not first: nothing is added */ }
     // A new install only has the starter list, which is never added to a list that exists.
-    const mine = !sources.length ? loadCatalogs()
-      : first && localStorage.getItem(KEY) ? loadCatalogs().filter((c) => !sources.some((s) => s.url === c.url)) : []
+    const local = loadCatalogs()
+    const mine = !sources.length ? opds(local)
+      : first && localStorage.getItem(KEY) ? opds(local).filter((c) => !sources.some((s) => s.url === c.url)) : []
     if (mine.length) ({ sources } = await api.saveOpdsSources(session, [...sources, ...mine]))
     if (first) localStorage.setItem(seen, '1')
     if (started !== saves) return null // saved meanwhile: that save's answer is the newer list
-    const list = sources.map(fromAccount)
+    const list = withWebsites(sources.map(fromAccount), local)
     saveCatalogs(list)
     return list
   } catch {
@@ -80,15 +90,19 @@ export async function pushCatalogs(session, list) {
   if (!onAccount) return null
   const mine = ++saves
   try {
-    const { sources } = await api.saveOpdsSources(session, list)
+    const { sources } = await api.saveOpdsSources(session, opds(list))
     if (mine !== saves) return null
-    const saved = sources.map(fromAccount)
+    const saved = withWebsites(sources.map(fromAccount), list)
     saveCatalogs(saved)
     return saved
   } catch {
     return null
   }
 }
+
+// A website catalog opens in a web view inside the app, never in another app.
+// Android has its own bridge; iOS and desktop go through Rust.
+export const openWebsite = (cat) => (window.CrossPointWeb ? window.CrossPointWeb.open(cat.url) : invoke('open_website', { url: cat.url }))
 
 // Feeds are cached for 10 minutes (like common-stacks) so returning to Browse is instant.
 const TTL = 10 * 60 * 1000

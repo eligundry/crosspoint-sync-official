@@ -14,8 +14,14 @@ import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.ComponentDialog
+import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -157,6 +163,47 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(ThemeBridge(), "CrossPointTheme")
     webView.addJavascriptInterface(FilesBridge(), "CrossPointFiles")
     webView.addJavascriptInterface(RefreshBridge(), "CrossPointRefresh")
+    webView.addJavascriptInterface(WebsiteBridge(), "CrossPointWeb")
+  }
+
+  // Website catalogs (a library's lending app, say): window.CrossPointWeb.open(url) shows
+  // the site full screen over the app; Back goes back a page, then closes it. Only http(s)
+  // pages load, so a link meant for another app (intent://, market://, libby://) never
+  // leaves CrossPoint Sync; a WebView doesn't follow app links by itself.
+  inner class WebsiteBridge {
+    @JavascriptInterface
+    fun open(url: String) {
+      if (android.net.Uri.parse(url).scheme !in setOf("http", "https")) return
+      runOnUiThread { showWebsite(url) }
+    }
+  }
+
+  private fun showWebsite(url: String) {
+    val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    val dialog = ComponentDialog(this, if (night) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
+    val site = WebView(this).apply {
+      settings.javaScriptEnabled = true
+      settings.domStorageEnabled = true // sign-ins and app state, kept between visits
+      webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+          request.url.scheme !in setOf("http", "https")
+      }
+      loadUrl(url)
+    }
+    // Library sign-ins often run through another site.
+    CookieManager.getInstance().setAcceptThirdPartyCookies(site, true)
+    dialog.setContentView(FrameLayout(this).apply {
+      fitsSystemWindows = true
+      addView(site, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    })
+    dialog.onBackPressedDispatcher.addCallback(dialog, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() = if (site.canGoBack()) site.goBack() else dialog.dismiss()
+    })
+    dialog.setOnDismissListener {
+      CookieManager.getInstance().flush()
+      site.destroy()
+    }
+    dialog.show()
   }
 
   // Saves through MediaStore so images land in the gallery (Pictures/CrossPoint Sync)

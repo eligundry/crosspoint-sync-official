@@ -234,6 +234,46 @@ pub fn open_microblog(_app: AppHandle, text: String) -> Res<()> {
   Ok(())
 }
 
+/// A website catalog (a library's lending app, say), in a web view of its own: a sheet on
+/// iOS, a window on desktop. Only http(s) pages load there, so a link meant for another
+/// app (libby://, an App Store page) doesn't leave CrossPoint Sync. Android: MainActivity.
+/// Async: building a window from a sync command deadlocks on Windows.
+#[tauri::command]
+pub async fn open_website(app: AppHandle, url: String) -> Res<()> {
+  let url: url::Url = url.parse().map_err(err)?;
+  if !matches!(url.scheme(), "http" | "https") {
+    return Err("Websites start with http:// or https://".into());
+  }
+  #[cfg(target_os = "ios")]
+  {
+    use std::ffi::{c_char, CString};
+    extern "C" {
+      fn crosspoint_open_website(url: *const c_char);
+    }
+    let url = CString::new(url.as_str()).map_err(err)?;
+    app.run_on_main_thread(move || unsafe { crosspoint_open_website(url.as_ptr()) }).map_err(err)?;
+  }
+  #[cfg(desktop)]
+  {
+    // One window: opening another website catalog replaces the page in it.
+    if let Some(window) = app.get_webview_window("website") {
+      window.navigate(url).map_err(err)?;
+      return window.set_focus().map_err(err);
+    }
+    let title = url.host_str().unwrap_or_default().to_owned();
+    // No capability names this window, so the site can't call the app's commands.
+    tauri::WebviewWindowBuilder::new(&app, "website", tauri::WebviewUrl::External(url))
+      .title(title)
+      .inner_size(1024.0, 800.0)
+      .on_navigation(|u| matches!(u.scheme(), "http" | "https"))
+      .build()
+      .map_err(err)?;
+  }
+  #[cfg(target_os = "android")]
+  let _ = app;
+  Ok(())
+}
+
 /// Save a generated file (share card PNG, clippings Markdown) to Downloads.
 /// Body = raw bytes; x-name header = file name.
 #[tauri::command]

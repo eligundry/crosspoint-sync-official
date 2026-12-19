@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { impactFeedback, selectionFeedback } from '@tauri-apps/plugin-haptics'
-import { ArrowLeft, BookOpen, ChevronRight, Download, GripVertical, LibraryBig, Loader2, Newspaper, Pencil, Plus, Search, Send as SendIcon, Server, Trash2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, ChevronRight, Download, Globe, GripVertical, LibraryBig, Loader2, Newspaper, Pencil, Plus, Search, Send as SendIcon, Server, Trash2 } from 'lucide-react'
 import { isApp } from './api.js'
 import { loadDevicePrefs } from './device.js'
-import { browseRetryKey, download, downloads, feed as fetchFeed, image, loadCatalogs, moveCatalog, navRows, needsAuthedImage, pendingBrowseCopy, pullCatalogs, pushCatalogs, readable, rememberBrowseCopy, saveCatalogs, search, sendBook } from './catalogs.js'
+import { browseRetryKey, download, downloads, feed as fetchFeed, image, loadCatalogs, moveCatalog, navRows, needsAuthedImage, openWebsite, pendingBrowseCopy, pullCatalogs, pushCatalogs, readable, rememberBrowseCopy, saveCatalogs, search, sendBook } from './catalogs.js'
 import { bookSentNotice, progressLabel } from './Send.jsx'
 import ConversionLog from './ConversionLog.jsx'
 import CrossPaper, { useShowCrossPaper } from './CrossPaper.jsx'
@@ -15,7 +15,7 @@ import { useNativeBack, useNativeButton } from './tabbar.js'
 //   #/browse                         storefront: a block of rails per catalog
 //   #/browse/search/<query>          search every catalog
 //   #/browse/manage                  add / edit catalogs
-//   #/browse/<catalog>               a catalog's root feed
+//   #/browse/<catalog>               a catalog's root feed (a website catalog opens in a web view instead)
 //   #/browse/<catalog>/f/<feed url>  any feed in it
 //   #/browse/<catalog>/s/<query>     search one catalog
 //   #/browse/<catalog>/b/<entry id>  a book's publication page
@@ -508,6 +508,32 @@ function CatalogBlock({ cat }) {
   )
 }
 
+// Opens the site in a web view; errors from the native side show as a toast.
+const visit = (cat) =>
+  Promise.resolve()
+    .then(() => openWebsite(cat))
+    .catch((e) => notify({ error: true, title: `Couldn't open ${cat.name}`, detail: String(e) }))
+
+// A website catalog on the storefront: no rails, just the way in.
+function WebsiteBlock({ cat }) {
+  return (
+    <section className="mt-10 first:mt-6">
+      <h2 className="font-display text-2xl font-semibold tracking-tight text-stone-900">{cat.name}</h2>
+      <Card className="mt-3 md:max-w-md">
+        <button onClick={() => visit(cat)} className="flex w-full items-center gap-3 p-4 text-left">
+          <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600">
+            <Globe className="size-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-semibold text-stone-900">Open {cat.name}</p>
+            <p className="truncate font-mono text-xs text-stone-500">{new URL(cat.url).host}</p>
+          </div>
+        </button>
+      </Card>
+    </section>
+  )
+}
+
 function SearchBox({ value, onSubmit, placeholder }) {
   const [q, setQ] = useState(value ?? '')
   return (
@@ -591,9 +617,7 @@ function Storefront({ catalogs }) {
           </EmptyState>
         </div>
       )}
-      {catalogs.map((c) => (
-        <CatalogBlock key={c.id} cat={c} />
-      ))}
+      {catalogs.map((c) => (c.web ? <WebsiteBlock key={c.id} cat={c} /> : <CatalogBlock key={c.id} cat={c} />))}
     </div>
   )
 }
@@ -760,6 +784,7 @@ function FeedView({ cat, url, query }) {
 
 function CatalogForm({ initial, onSave, onCancel }) {
   const [c, setC] = useState(initial ?? { name: '', url: '', auth: { kind: 'none' } })
+  const segment = (on) => `h-10 rounded-xl text-sm font-semibold ${on ? 'bg-raised text-stone-900 shadow-sm' : 'text-stone-500'}`
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const auth = (patch) => setC({ ...c, auth: { ...c.auth, ...patch } })
@@ -770,8 +795,14 @@ function CatalogForm({ initial, onSave, onCancel }) {
     setError(null)
     const url = /^https?:\/\//i.test(c.url.trim()) ? c.url.trim() : `https://${c.url.trim()}`
     try {
-      const f = await fetchFeed({ ...c, url })
-      onSave({ ...c, url, id: c.id ?? crypto.randomUUID(), name: c.name.trim() || f.title || new URL(url).host })
+      // A website has no feed to check, only an address that must parse (Browse shows its host).
+      if (c.web) {
+        const site = new URL(url)
+        onSave({ id: c.id ?? crypto.randomUUID(), name: c.name.trim() || site.host, url: site.href, web: true })
+      } else {
+        const f = await fetchFeed({ ...c, url })
+        onSave({ ...c, url, id: c.id ?? crypto.randomUUID(), name: c.name.trim() || f.title || new URL(url).host })
+      }
     } catch (err) {
       setError(String(err))
     }
@@ -780,9 +811,13 @@ function CatalogForm({ initial, onSave, onCancel }) {
 
   return (
     <form onSubmit={submit} className="mt-4 space-y-3">
-      <input className={input} placeholder="Catalog address (OPDS)" value={c.url} onChange={(e) => setC({ ...c, url: e.target.value })} inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />
+      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-stone-200/60 p-1">
+        <button type="button" aria-pressed={!c.web} onClick={() => setC({ ...c, web: undefined })} className={segment(!c.web)}>OPDS</button>
+        <button type="button" aria-pressed={!!c.web} onClick={() => setC({ ...c, web: true, auth: { kind: 'none' } })} className={segment(c.web)}>Website</button>
+      </div>
+      <input className={input} placeholder={c.web ? 'Website address' : 'Catalog address (OPDS)'} value={c.url} onChange={(e) => setC({ ...c, url: e.target.value })} inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} required />
       <input className={input} placeholder="Name (optional)" value={c.name} onChange={(e) => setC({ ...c, name: e.target.value })} />
-      <div className="grid grid-cols-3 gap-1 rounded-2xl bg-stone-200/60 p-1">
+      {!c.web && <div className="grid grid-cols-3 gap-1 rounded-2xl bg-stone-200/60 p-1">
         {[
           ['none', 'No login'],
           ['basic', 'Password'],
@@ -792,12 +827,12 @@ function CatalogForm({ initial, onSave, onCancel }) {
             type="button"
             key={kind}
             onClick={() => setC({ ...c, auth: { kind } })}
-            className={`h-10 rounded-xl text-sm font-semibold ${c.auth.kind === kind ? 'bg-raised text-stone-900 shadow-sm' : 'text-stone-500'}`}
+            className={segment(c.auth.kind === kind)}
           >
             {label}
           </button>
         ))}
-      </div>
+      </div>}
       {c.auth.kind === 'basic' && (
         <>
           <input className={input} placeholder="Username or email" value={c.auth.username ?? ''} onChange={(e) => auth({ username: e.target.value })} autoCapitalize="none" autoCorrect="off" />
@@ -808,7 +843,7 @@ function CatalogForm({ initial, onSave, onCancel }) {
       {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
       <div className="flex gap-2">
         <button disabled={busy} className="flex h-12 flex-1 items-center justify-center rounded-2xl bg-brand-500 font-semibold text-white disabled:opacity-60">
-          {busy ? <Loader2 className="size-5 animate-spin" /> : 'Check and save'}
+          {busy ? <Loader2 className="size-5 animate-spin" /> : c.web ? 'Save' : 'Check and save'}
         </button>
         <button type="button" onClick={onCancel} className="h-12 rounded-2xl px-5 font-semibold text-stone-600 active:bg-stone-200">
           Cancel
@@ -907,7 +942,7 @@ function Manage({ catalogs, setCatalogs }) {
     <div className="px-4 pt-6 pb-4 md:px-8 md:pt-6 lg:px-12">
       <BackBar back="history" label="Back" />
       <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight text-stone-900">Catalogs</h1>
-      <p className="mt-2 max-w-xl text-sm/6 text-stone-500">OPDS catalogs: public libraries like Project Gutenberg, or your own Calibre, Kavita or Mayberry server.</p>
+      <p className="mt-2 max-w-xl text-sm/6 text-stone-500">OPDS catalogs: public libraries like Project Gutenberg, or your own Calibre, Kavita or Mayberry server. Or a website, like your library's lending app, that opens inside CrossPoint Sync.</p>
 
       <div className="mt-6 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {catalogs.map((c) =>
@@ -933,9 +968,9 @@ function Manage({ catalogs, setCatalogs }) {
                   <GripVertical className="size-5" />
                 </button>
               )}
-              <a href={href(c)} className="flex min-w-0 flex-1 items-center gap-3 py-2">
+              <a href={href(c)} onClick={(e) => c.web && (e.preventDefault(), visit(c))} className="flex min-w-0 flex-1 items-center gap-3 py-2">
                 <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600">
-                  <Server className="size-5" />
+                  {c.web ? <Globe className="size-5" /> : <Server className="size-5" />}
                 </div>
                 <div className="min-w-0">
                   <p className="truncate font-semibold text-stone-900">{c.name}</p>
@@ -1018,11 +1053,11 @@ export default function Browse({ parts, session }) {
   }
   const [, id, kind, value] = parts
   if (id === 'manage') return <Manage catalogs={catalogs} setCatalogs={setCatalogs} />
-  if (id === 'search' && kind) return <SearchAll key={kind} catalogs={catalogs} query={decodeURIComponent(kind)} />
+  if (id === 'search' && kind) return <SearchAll key={kind} catalogs={catalogs.filter((c) => !c.web)} query={decodeURIComponent(kind)} />
   // With no catalogs set up, Browse opens on CrossPaper.
   if (paper && (id === 'crosspaper' || (!id && catalogs.length === 0))) return <PaperSide session={session} />
   const cat = id === 'books' ? null : catalogs.find((c) => c.id === id)
-  if (!cat) return <Storefront catalogs={catalogs} />
+  if (!cat || cat.web) return <Storefront catalogs={catalogs} />
   const decoded = value && decodeURIComponent(value)
   if (kind === 'b') return <BookPage key={decoded} cat={cat} entryKey={decoded} />
   return <FeedView key={parts.join('/')} cat={cat} url={kind === 'f' ? decoded : undefined} query={kind === 's' ? decoded : undefined} />

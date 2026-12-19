@@ -83,3 +83,17 @@ it('lets only the newest save answer', async () => {
   expect(await fast).toEqual([])
   expect(loadCatalogs()).toEqual([])
 })
+
+it('keeps website catalogs on the device, in their places, and off the account', async () => {
+  const site = { id: 'site', name: 'Libby', url: 'https://libbyapp.com/', web: true }
+  localStorage.setItem('crosspoint-catalogs', JSON.stringify([site, { ...home, id: '7' }]))
+  localStorage.setItem(`crosspoint-catalogs-account ${session.username}@${session.server}`, '1')
+  api.opdsSources.mockResolvedValue({ enabled: true, sources: [home] })
+  expect((await pullCatalogs(session)).map((c) => c.name)).toEqual(['Libby', 'Home'])
+  expect(api.saveOpdsSources).not.toHaveBeenCalled()
+
+  const saved = await pushCatalogs(session, [{ ...home, id: '7' }, site])
+  expect(api.saveOpdsSources).toHaveBeenCalledWith(session, [{ ...home, id: '7' }])
+  expect(saved.map((c) => c.name)).toEqual(['Home', 'Libby'])
+  expect(loadCatalogs()).toEqual(saved)
+})

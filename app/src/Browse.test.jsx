@@ -150,3 +150,48 @@ it('resends the same shelf file after leaving and reopening the book', async () 
   expect(download).toHaveBeenCalledTimes(1)
   expect(sendBook.mock.calls.map(([name]) => name)).toEqual(['Book.acsm', 'Book.acsm'])
 })
+
+it('opens a website catalog in the web view instead of reading it as a feed, and leaves it out of search', async () => {
+  const site = { id: 'site', name: 'Libby', url: 'https://libbyapp.com/', web: true }
+  loadCatalogs.mockReturnValue([site, catalogs[0]])
+  fetchFeed.mockResolvedValue(feed())
+  search.mockResolvedValue(feed())
+  const open = vi.fn()
+  window.CrossPointWeb = { open }
+  try {
+    render(<Browse parts={['browse']} />)
+    fireEvent.click(screen.getByRole('button', { name: /Open Libby/ }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith('https://libbyapp.com/'))
+    expect(fetchFeed).toHaveBeenCalledTimes(1)
+    expect(fetchFeed).not.toHaveBeenCalledWith(site)
+    cleanup()
+    render(<Browse parts={['browse', 'search', 'books']} />)
+    await screen.findByText('No matches')
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(search).not.toHaveBeenCalledWith(site, 'books')
+  } finally {
+    delete window.CrossPointWeb
+  }
+})
+
+it('saves a website catalog without checking it for a feed', async () => {
+  loadCatalogs.mockReturnValue([])
+  render(<Browse parts={['browse', 'manage']} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Website' }))
+  fireEvent.change(screen.getByPlaceholderText('Website address'), { target: { value: 'libbyapp.com' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByRole('button', { name: 'Edit libbyapp.com' })).toBeTruthy()
+  expect(fetchFeed).not.toHaveBeenCalled()
+  expect(JSON.parse(localStorage.getItem('crosspoint-catalogs'))).toEqual([expect.objectContaining({ name: 'libbyapp.com', url: 'https://libbyapp.com/', web: true })])
+})
+
+it('refuses a website address that does not parse, instead of saving one that breaks Browse', async () => {
+  loadCatalogs.mockReturnValue([])
+  render(<Browse parts={['browse', 'manage']} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Website' }))
+  fireEvent.change(screen.getByPlaceholderText('Website address'), { target: { value: 'libby app' } })
+  fireEvent.change(screen.getByPlaceholderText('Name (optional)'), { target: { value: 'Libby' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByText(/Invalid URL/)).toBeTruthy()
+  expect(localStorage.getItem('crosspoint-catalogs')).toBeNull()
+})
